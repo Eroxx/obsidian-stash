@@ -1,0 +1,9 @@
+{
+  "id": "stash",
+  "name": "Stash",
+  "version": "1.0.0",
+  "minAppVersion": "1.4.0",
+  "description": "Mobile + desktop companion to the Stash app. Browse and organize your saved links from inside Obsidian; syncs with the Mac app through the vault.",
+  "author": "Eric (assistant-built)",
+  "isDesktopOnly": false
+}
