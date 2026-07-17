@@ -1,5 +1,12 @@
 'use strict';
-const { Plugin, ItemView, Notice, Menu, Modal, PluginSettingTab, Setting, setIcon } = require('obsidian');
+const { Plugin, ItemView, Notice, Menu, Modal, PluginSettingTab, Setting, setIcon, FuzzySuggestModal } = require('obsidian');
+
+function fmHasTag(fm, tag) {
+  if (!fm) return false;
+  let t = fm.tags; if (!t) return false;
+  if (typeof t === 'string') t = t.split(/[,\s]+/);
+  return Array.isArray(t) && t.map(x => String(x).replace(/^#/, '')).includes(tag);
+}
 
 const VIEW_TYPE = 'stash-view';
 const DATA_PATH = '_05 Donkey Work/_System/Robot Folders/Stash/links.json';
@@ -49,6 +56,21 @@ class AddLinkModal extends Modal {
     row.createEl('button', { text: 'Cancel' }).onclick = () => this.close();
   }
   onClose() { this.contentEl.empty(); }
+}
+
+// Fuzzy picker over personalproject + ccibase notes, for "Send to project".
+class ProjectSuggestModal extends FuzzySuggestModal {
+  constructor(app, files, onChoose) {
+    super(app); this.files = files; this.onChoose = onChoose;
+    this.setPlaceholder('Send link to a project…');
+  }
+  getItems() { return this.files; }
+  getItemText(f) {
+    const fm = this.app.metadataCache.getFileCache(f) && this.app.metadataCache.getFileCache(f).frontmatter;
+    const kind = fmHasTag(fm, 'ccibase') ? 'CCI' : 'Personal';
+    return f.basename + '  ·  ' + kind;
+  }
+  onChooseItem(f) { this.onChoose(f); }
 }
 
 class StashView extends ItemView {
@@ -207,9 +229,22 @@ class StashView extends ItemView {
     m.addItem(i => i.setTitle('Open').setIcon('external-link').onClick(() => openExternal(l.url)));
     m.addItem(i => i.setTitle('Move to folder…').setIcon('folder').onClick(() => this.moveMenu(e, l)));
     m.addItem(i => i.setTitle('Tags…').setIcon('tag').onClick(() => this.editTags(l)));
+    m.addItem(i => i.setTitle('New task from link…').setIcon('folder-symlink').onClick(() => this.sendToProject(l)));
     m.addSeparator();
     m.addItem(i => i.setTitle('Delete').setIcon('trash').onClick(() => this.mutate(d => { d.links = (d.links || []).filter(z => !((l.id && z.id === l.id) || z.url === l.url)); })));
     m.showAtMouseEvent(e);
+  }
+
+  // Create a NEW personal-project / CCI note (a "task") seeded from this link, via the
+  // Capture plugin: Eric picks pursuit, dates, scope, etc.; title is prefilled from the
+  // link and the link is embedded so the note ties back to Stash / the web page.
+  sendToProject(l) {
+    const capture = this.app.plugins && this.app.plugins.plugins && this.app.plugins.plugins['capture'];
+    if (capture && typeof capture.openCaptureWithSeed === 'function') {
+      capture.openCaptureWithSeed({ title: (l.title || l.url || ''), url: l.url });
+    } else {
+      new Notice('Stash: Capture plugin not available — enable it to create tasks from links.');
+    }
   }
 
   moveMenu(e, l) {
@@ -269,6 +304,31 @@ module.exports = class StashPlugin extends Plugin {
   }
 
   refreshViews() { this.app.workspace.getLeavesOfType(VIEW_TYPE).forEach(leaf => { if (leaf.view && leaf.view.render) leaf.view.render(); }); }
+
+  projectFiles() {
+    return this.app.vault.getMarkdownFiles().filter(f => {
+      const c = this.app.metadataCache.getFileCache(f);
+      const fm = c && c.frontmatter;
+      return fmHasTag(fm, 'personalproject') || fmHasTag(fm, 'ccibase');
+    }).sort((a, b) => a.basename.localeCompare(b.basename));
+  }
+
+  async appendLinkToNote(file, l) {
+    const title = (l.title || l.url).replace(/[\[\]]/g, '');
+    const line = '- [' + title + '](' + l.url + ')';
+    const content = await this.app.vault.read(file);
+    const heading = '## Links';
+    let out;
+    if (content.includes(heading)) {
+      const idx = content.indexOf(heading);
+      const nl = content.indexOf('\n', idx);
+      const at = nl === -1 ? content.length : nl + 1;
+      out = content.slice(0, at) + line + '\n' + content.slice(at);
+    } else {
+      out = content.replace(/\s*$/, '') + '\n\n' + heading + '\n' + line + '\n';
+    }
+    await this.app.vault.modify(file, out);
+  }
 
   async activate() {
     const { workspace } = this.app;
